@@ -1,0 +1,56 @@
+{
+	"admin/services/singbox-boss": {
+		"title": "Sing-Box Boss",
+		"order": 30,
+		"action": { "type": "firstchild" },
+		"depends": { "acl": [ "luci-app-singbox-boss" ] }
+	},
+	"admin/services/singbox-boss/dashboard": {
+		"title": "Dashboard",
+		"order": 10,
+		"action": { "type": "view", "path": "singbox-boss/dashboard" },
+		"depends": { "acl": [ "luci-app-singbox-boss" ] }
+	},
+	"admin/services/singbox-boss/chain": {
+		"title": "Chain Builder",
+		"order": 20,
+		"action": { "type": "view", "path": "singbox-boss/chain" },
+		"depends": { "acl": [ "luci-app-singbox-boss" ] }
+	},
+	"admin/services/singbox-boss/blancvpn": {
+		"title": "BlancVPN (1st hop)",
+		"order": 30,
+		"action": { "type": "view", "path": "singbox-boss/blancvpn" },
+		"depends": { "acl": [ "luci-app-singbox-boss" ] }
+	},
+	"admin/services/singbox-boss/servers": {
+		"title": "VLESS / Reality servers",
+		"order": 40,
+		"action": { "type": "view", "path": "singbox-boss/servers" },
+		"depends": { "acl": [ "luci-app-singbox-boss" ] }
+	},
+	"admin/services/singbox-boss/rules": {
+		"title": "Rules Editor",
+		"order": 50,
+		"action": { "type": "view", "path": "singbox-boss/rules" },
+		"depends": { "acl": [ "luci-app-singbox-boss" ] }
+	},
+	"admin/services/singbox-boss/dns": {
+		"title": "DNS Settings",
+		"order": 60,
+		"action": { "type": "view", "path": "singbox-boss/dns" },
+		"depends": { "acl": [ "luci-app-singbox-boss" ] }
+	},
+	"admin/services/singbox-boss/killswitch": {
+		"title": "Kill Switch",
+		"order": 70,
+		"action": { "type": "view", "path": "singbox-boss/killswitch" },
+		"depends": { "acl": [ "luci-app-singbox-boss" ] }
+	},
+	"admin/services/singbox-boss/logs": {
+		"title": "Logs",
+		"order": 80,
+		"action": { "type": "view", "path": "singbox-boss/logs" },
+		"depends": { "acl": [ "luci-app-singbox-boss" ] }
+	}
+}

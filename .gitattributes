@@ -1,0 +1,9 @@
+# Force LF line endings in the working tree everywhere.
+# OpenWrt shell / ucode shebang scripts break if checked out as CRLF.
+* text=auto eol=lf
+
+# Binaries (future-proofing; none currently in the tree)
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary

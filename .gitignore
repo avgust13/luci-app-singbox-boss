@@ -1,0 +1,17 @@
+# Local Claude Code settings (machine-specific)
+.claude/settings.local.json
+
+# OS junk
+.DS_Store
+Thumbs.db
+*~
+*.swp
+
+# Editor dirs
+.idea/
+
+# OpenWrt build artifacts (if ever built in-tree)
+*.ipk
+/ipkg-*/
+/.pkgdir/
+*.tmp

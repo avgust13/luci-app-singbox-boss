@@ -1,0 +1,18 @@
+{
+	"luci-app-singbox-boss": {
+		"description": "Grant access to singbox-boss configuration and control",
+		"read": {
+			"ubus": {
+				"service": [ "list" ],
+				"luci.singbox-boss": [ "*" ]
+			},
+			"uci": [ "singbox-boss" ]
+		},
+		"write": {
+			"ubus": {
+				"luci.singbox-boss": [ "*" ]
+			},
+			"uci": [ "singbox-boss" ]
+		}
+	}
+}
