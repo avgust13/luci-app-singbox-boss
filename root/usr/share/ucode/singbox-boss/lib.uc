@@ -1,11 +1,10 @@
-#!/usr/bin/ucode
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
  * singbox-boss shared library: helpers, outbound builders, config generator
  * and share-link / subscription parsers.
  *
- * Imported as:  import { ... } from 'singbox-boss.lib';
+ * Loaded as:  const lib = loadfile('/usr/share/ucode/singbox-boss/lib.uc')();
  * (installed at /usr/share/ucode/singbox-boss/lib.uc)
  *
  * Targets sing-box >= 1.11 schema idioms:
@@ -18,33 +17,61 @@
 'use strict';
 
 /* ---- constants ---- */
-export const CFG        = 'singbox-boss';
-export const SB_DIR     = '/etc/sing-box';
-export const SB_CONFIG  = '/etc/sing-box/config.json';
-export const SB_PREV    = '/etc/sing-box/config.previous.json';
-export const SB_GOOD    = '/etc/sing-box/config.backup.json';
-export const RUN_DIR    = '/var/run/singbox-boss';
-export const KS_FILE    = '/etc/nftables.d/30-singbox-boss-ks.nft';
+const CFG       = 'singbox-boss';
+const SB_DIR    = '/etc/sing-box';
+const SB_CONFIG = '/etc/sing-box/config.json';
+const SB_PREV   = '/etc/sing-box/config.previous.json';
+const SB_GOOD   = '/etc/sing-box/config.backup.json';
+const RUN_DIR   = '/var/run/singbox-boss';
+const KS_FILE   = '/etc/nftables.d/30-singbox-boss-ks.nft';
 
 /* ---- generic helpers ---- */
-export function isEmpty(v) {
+function isEmpty(v) {
 	return !v || v === 'nil' || (type(v) in ['array', 'object'] && length(v) === 0);
 }
 
-export function strToBool(v) {
+function strToBool(v) {
 	return (v === '1' || v === 1 || v === true) || null;
 }
 
-export function strToInt(v) {
+function strToInt(v) {
 	return !isEmpty(v) ? (int(v) || null) : null;
 }
 
-export function toJSON(x) {
+function toJSON(x) {
 	return sprintf('%.J', x);
 }
 
-export function shellQuote(s) {
+function shellQuote(s) {
 	return `'${replace(s ?? '', "'", "'\\''")}'`;
+}
+
+/* djb2 hash -> 8 hex chars; used to derive stable server section ids. */
+function hashId(str) {
+	str = '' + (str ?? '');
+	let h = 5381;
+	const n = length(str);
+	for (let i = 0; i < n; i++)
+		h = ((h * 33) + ord(substr(str, i, 1))) & 0xffffffff;
+	return sprintf('%08x', h);
+}
+
+/* Stable identity of a server across subscription refreshes: hash every
+ * connection field except the cosmetic label. Using only host+uuid collapsed
+ * servers that share an IP/UUID but differ by SNI / reality params (common in
+ * subscriptions where many cities front the same backend) down to one id. */
+function serverFingerprint(s) {
+	let ks = sort(keys(s));
+	let parts = [];
+	for (let k in ks)
+		if (k != 'label')
+			push(parts, `${k}=${s[k] ?? ''}`);
+	return join('|', parts);
+}
+
+/* Deterministic UCI section name for a server (idempotent re-imports). */
+function serverId(s) {
+	return 'srv_' + hashId(serverFingerprint(s));
 }
 
 function asList(v) {
@@ -54,7 +81,7 @@ function asList(v) {
 }
 
 /* Drop null / '' / empty containers recursively (kanged from homeproxy). */
-export function removeBlankAttrs(res) {
+function removeBlankAttrs(res) {
 	let content;
 	if (type(res) === 'object') {
 		content = {};
@@ -85,10 +112,10 @@ function isIPLiteral(h) {
 }
 
 /* ---- base64 / url helpers (for share links) ---- */
-export function decodeBase64Str(str) {
+function decodeBase64Str(str) {
 	if (isEmpty(str))
 		return null;
-	str = trim(str);
+	str = replace(trim(str), /\s+/g, '');   /* strip wrapped/multiline base64 whitespace */
 	str = replace(str, '_', '/');
 	str = replace(str, '-', '+');
 	const padding = length(str) % 4;
@@ -105,7 +132,7 @@ function hexNibble(c) {
 	return 0;
 }
 
-export function urldecode(s) {
+function urldecode(s) {
 	if (type(s) !== 'string')
 		return s;
 	s = replace(s, '+', ' ');
@@ -114,7 +141,7 @@ export function urldecode(s) {
 	return s;
 }
 
-export function parseQuery(qs) {
+function parseQuery(qs) {
 	let out = {};
 	if (isEmpty(qs))
 		return out;
@@ -196,7 +223,7 @@ function buildTransport(cfg) {
  * tag     : outbound tag
  * detour  : optional tag to dial this outbound's connection through
  */
-export function buildOutbound(cfg, tag, detour) {
+function buildOutbound(cfg, tag, detour) {
 	if (!cfg || isEmpty(cfg.server))
 		return null;
 
@@ -258,43 +285,68 @@ export function buildOutbound(cfg, tag, detour) {
 }
 
 /*
+ * Resolve main.chain into an ordered list of existing server section ids,
+ * skipping ids whose server is gone or whose pool is disabled.
+ */
+function chainServerIds(uci) {
+	const main = uci.get_all(CFG, 'main') || {};
+	let raw = main.chain;
+	if (type(raw) !== 'array')
+		raw = isEmpty(raw) ? [] : [ raw ];
+
+	let servers = {};
+	uci.foreach(CFG, 'server', (s) => { servers[s['.name']] = s; });
+	let poolDisabled = {};
+	uci.foreach(CFG, 'pool', (p) => { if (p.enabled === '0') poolDisabled[p['.name']] = true; });
+
+	let out = [];
+	for (let id in raw) {
+		const s = servers[id];
+		if (!s) continue;
+		if (!isEmpty(s.pool) && poolDisabled[s.pool]) continue;
+		push(out, id);
+	}
+	return out;
+}
+
+/*
  * Generate the full sing-box config object from a loaded uci cursor.
  * Returns a plain object (blank attrs removed). Caller serialises with toJSON().
  */
-export function generateConfig(uci) {
+function generateConfig(uci) {
 	const main = uci.get_all(CFG, 'main') || {};
 	const dnsc = uci.get_all(CFG, 'dns') || {};
-	const bvc  = uci.get_all(CFG, 'blancvpn') || {};
 
-	const mode = main.mode || 'full_chain';
 	const blockV6 = strToBool(main.block_ipv6);
 
 	let servers = {};
 	uci.foreach(CFG, 'server', (s) => { servers[s['.name']] = s; });
-	const active = servers[main.active_server] || null;
 
 	/* hostnames of hop servers must resolve directly (avoid DNS loop) */
 	let hopHosts = [];
 	const noteHost = (h) => { if (!isEmpty(h) && !isIPLiteral(h)) push(hopHosts, h); };
 
-	/* ---- outbounds ---- */
+	/* ---- outbounds: walk the ordered chain, stacking detours ----
+	 * chain[0] is the hop nearest the router (dialed first, no detour); each
+	 * subsequent hop is dialed THROUGH the previous one; the last hop is the
+	 * exit (route.final). An empty chain leaves finalOut = 'direct' => DIRECT. */
 	let outbounds = [ { type: 'direct', tag: 'direct' } ];
-	let avail = { 'direct': true };
-
-	if ((mode === 'blancvpn' || mode === 'full_chain') && strToBool(bvc.enabled)) {
-		let bv = buildOutbound(bvc, 'blancvpn', null);
-		if (bv) { push(outbounds, bv); avail['blancvpn'] = true; noteHost(bvc.server); }
-	}
-	if ((mode === 'vless' || mode === 'full_chain') && active) {
-		let detour = (mode === 'full_chain' && avail['blancvpn']) ? 'blancvpn' : null;
-		let v = buildOutbound(active, 'vless-active', detour);
-		if (v) { push(outbounds, v); avail['vless-active'] = true; noteHost(active.server); }
-	}
-
 	let finalOut = 'direct';
-	if (mode === 'blancvpn' && avail['blancvpn']) finalOut = 'blancvpn';
-	else if (mode === 'vless' && avail['vless-active']) finalOut = 'vless-active';
-	else if (mode === 'full_chain' && avail['vless-active']) finalOut = 'vless-active';
+	let prevTag = null;
+	let nhops = 0;
+	for (let id in chainServerIds(uci)) {
+		const s = servers[id];
+		const tag = `hop${nhops}`;
+		const o = buildOutbound(s, tag, prevTag);
+		if (o) {
+			push(outbounds, o);
+			noteHost(s.server);
+			prevTag = tag;
+			finalOut = tag;
+			nhops++;
+		}
+	}
+	const firstHop = (nhops > 0) ? 'hop0' : 'direct';
 
 	/* ---- DNS ---- */
 	let dns = {
@@ -348,8 +400,8 @@ export function generateConfig(uci) {
 			rule.action = 'reject';
 		else if (act === 'direct')
 			rule.outbound = 'direct';
-		else if (act === 'blancvpn')
-			rule.outbound = avail['blancvpn'] ? 'blancvpn' : finalOut;
+		else if (act === 'first_hop' || act === 'blancvpn')
+			rule.outbound = firstHop;
 		else
 			rule.outbound = finalOut;     /* chain */
 		push(route.rules, rule);
@@ -536,7 +588,7 @@ function parseVmess(uri) {
 	return s;
 }
 
-export function parseShareLink(uri) {
+function parseShareLink(uri) {
 	if (isEmpty(uri) || type(uri) !== 'string')
 		return null;
 	uri = trim(uri);
@@ -556,7 +608,7 @@ export function parseShareLink(uri) {
 }
 
 /* body may be raw (newline-separated links) or base64 of the same */
-export function parseSubscription(body) {
+function parseSubscription(body) {
 	if (isEmpty(body))
 		return [];
 	body = trim(body);
@@ -575,3 +627,31 @@ export function parseSubscription(body) {
 	}
 	return out;
 }
+
+/* Legacy ucode module exports (the caller does loadfile(...)() to get this). */
+return {
+	CFG: CFG,
+	SB_DIR: SB_DIR,
+	SB_CONFIG: SB_CONFIG,
+	SB_PREV: SB_PREV,
+	SB_GOOD: SB_GOOD,
+	RUN_DIR: RUN_DIR,
+	KS_FILE: KS_FILE,
+	isEmpty: isEmpty,
+	strToBool: strToBool,
+	strToInt: strToInt,
+	toJSON: toJSON,
+	shellQuote: shellQuote,
+	removeBlankAttrs: removeBlankAttrs,
+	decodeBase64Str: decodeBase64Str,
+	urldecode: urldecode,
+	parseQuery: parseQuery,
+	buildOutbound: buildOutbound,
+	generateConfig: generateConfig,
+	parseShareLink: parseShareLink,
+	parseSubscription: parseSubscription,
+	hashId: hashId,
+	serverFingerprint: serverFingerprint,
+	serverId: serverId,
+	chainServerIds: chainServerIds
+};

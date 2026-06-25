@@ -1,4 +1,3 @@
-#!/usr/bin/ucode
 /*
  * SPDX-License-Identifier: GPL-2.0-only
  *
@@ -11,13 +10,34 @@
 
 'use strict';
 
-import { access, mkstemp, popen, readfile, writefile } from 'fs';
-import { cursor } from 'uci';
-import {
-	generateConfig, toJSON, strToBool, strToInt, isEmpty, shellQuote,
-	parseSubscription,
-	CFG, SB_DIR, SB_CONFIG, SB_PREV, SB_GOOD, RUN_DIR, KS_FILE
-} from 'singbox-boss.lib';
+const fs = require('fs');
+const access    = fs.access;
+const mkstemp   = fs.mkstemp;
+const popen     = fs.popen;
+const readfile  = fs.readfile;
+const writefile = fs.writefile;
+
+const cursor = require('uci').cursor;
+
+/* require() on this ucode build won't resolve a sub-directory module by name,
+ * so load the shared library by absolute path (it ends with `return { ... }`). */
+const lib = loadfile('/usr/share/ucode/singbox-boss/lib.uc')();
+const generateConfig    = lib.generateConfig;
+const toJSON            = lib.toJSON;
+const strToBool         = lib.strToBool;
+const strToInt          = lib.strToInt;
+const isEmpty           = lib.isEmpty;
+const shellQuote        = lib.shellQuote;
+const parseSubscription = lib.parseSubscription;
+const CFG       = lib.CFG;
+const SB_DIR    = lib.SB_DIR;
+const SB_CONFIG = lib.SB_CONFIG;
+const SB_PREV   = lib.SB_PREV;
+const SB_GOOD   = lib.SB_GOOD;
+const RUN_DIR   = lib.RUN_DIR;
+const KS_FILE   = lib.KS_FILE;
+const serverId       = lib.serverId;
+const chainServerIds = lib.chainServerIds;
 
 const SB_BIN = '/usr/bin/sing-box';
 const INIT   = '/etc/init.d/sing-box';
@@ -140,6 +160,93 @@ function armRollbackTimer(secs) {
 	system(`setsid ${TIMER} ${secs} >/dev/null 2>&1 &`);
 }
 
+/* ---- chain / pools ---- */
+
+/* True when the resolved chain has at least one hop (i.e. not DIRECT). */
+function chainActive(u) {
+	return length(chainServerIds(u)) > 0;
+}
+
+/* Fetch a URL body (http/https) via uclient-fetch with a wget fallback.
+ * Returns { ok, body, error }. TLS is always validated; on failure we report
+ * the reason instead of silently returning '' so the caller can tell a
+ * network/TLS error apart from a fetched-but-unparseable body. A neutral
+ * User-Agent is sent: some providers serve garbage to unknown agents, and a
+ * 'clash' UA would return a YAML config this app does not parse. */
+function fetchUrl(url) {
+	const ua = shellQuote('Mozilla/5.0 (compatible; singbox-boss)');
+	const q  = shellQuote(url);
+
+	let r = sh(`uclient-fetch -qO- --timeout=20 --user-agent=${ua} ${q}`);
+	if (r.code == 0 && !isEmpty(r.stdout))
+		return { ok: true, body: r.stdout };
+	const firstErr = trim(r.stderr ?? '');
+
+	r = sh(`wget -qO- -T20 -U ${ua} ${q}`);
+	if (r.code == 0 && !isEmpty(r.stdout))
+		return { ok: true, body: r.stdout };
+
+	let err = trim(r.stderr ?? '');
+	if (isEmpty(err)) err = firstErr;
+	if (isEmpty(err)) err = 'no response from server';
+	return { ok: false, body: '', error: err };
+}
+
+/* (Re)write a parsed server as a deterministic named section tagged with pool. */
+function writeServer(u, id, s, poolId) {
+	u.delete(CFG, id);                 /* clear any stale fields from a prior version */
+	u.set(CFG, id, 'server');          /* create named section of type 'server' */
+	u.set(CFG, id, 'pool', poolId);
+	for (let k in keys(s))
+		if (!isEmpty(s[k]))
+			u.set(CFG, id, k, s[k]);
+}
+
+/* Write each parsed server into the pool (idempotent by deterministic id). */
+function addParsedToPool(u, poolId, parsed) {
+	let ids = [], names = [];
+	for (let s in parsed) {
+		const id = serverId(s);
+		writeServer(u, id, s, poolId);
+		push(ids, id);
+		push(names, s.label || id);
+	}
+	return { ids: ids, names: names };
+}
+
+/* Replace a subscription pool's servers with the parsed feed; prune the chain. */
+function syncPoolServers(u, poolId, parsed) {
+	const res = addParsedToPool(u, poolId, parsed);
+	let keep = {};
+	for (let id in res.ids)
+		keep[id] = true;
+
+	let remove = [];
+	u.foreach(CFG, 'server', (s) => {
+		if (s.pool === poolId && !keep[s['.name']])
+			push(remove, s['.name']);
+	});
+	for (let id in remove)
+		u.delete(CFG, id);
+
+	if (length(remove)) {
+		const main = u.get_all(CFG, 'main') || {};
+		let chain = main.chain;
+		if (type(chain) !== 'array') chain = isEmpty(chain) ? [] : [ chain ];
+		let removed = {};
+		for (let id in remove) removed[id] = true;
+		let nchain = [];
+		for (let id in chain)
+			if (!removed[id]) push(nchain, id);
+		if (length(nchain) !== length(chain)) {
+			u.delete(CFG, 'main', 'chain');
+			if (length(nchain))
+				u.set(CFG, 'main', 'chain', nchain);
+		}
+	}
+	return res;
+}
+
 /* ---- methods ---- */
 const methods = {
 	get_status: {
@@ -148,12 +255,19 @@ const methods = {
 			u.load(CFG);
 			const main = u.get_all(CFG, 'main') || {};
 			const st = readStatus();
+			let servers = {};
+			u.foreach(CFG, 'server', (s) => { servers[s['.name']] = s; });
+			let chain = [];
+			for (let id in chainServerIds(u)) {
+				const s = servers[id];
+				push(chain, s.label || s.server || id);
+			}
 			return {
 				running: isRunning(),
 				version: singboxVersion(),
 				enabled: strToBool(main.enabled) ? 1 : 0,
-				mode: main.mode || 'full_chain',
-				active_server: main.active_server || '',
+				chain: chain,
+				chain_len: length(chain),
 				killswitch: access(KS_FILE) ? 1 : 0,
 				block_ipv6: strToBool(main.block_ipv6) ? 1 : 0,
 				last_apply: st.last_apply || 0,
@@ -191,7 +305,7 @@ const methods = {
 			let u = cursor();
 			u.load(CFG);
 			const main = u.get_all(CFG, 'main') || {};
-			const mode = main.mode || 'full_chain';
+			const active = chainActive(u);
 
 			let cfg = generateConfig(u);
 			if (!cfg || !length(cfg.outbounds))
@@ -224,20 +338,20 @@ const methods = {
 
 			/* keep kill switch in sync with config */
 			let ksres = null;
-			if (strToBool(main.killswitch) && mode !== 'direct')
+			if (strToBool(main.killswitch) && active)
 				ksres = applyKillswitch(u);
 			else if (removeKillswitchFile())
 				sh('/sbin/fw4 reload');
 
 			let ip = '';
-			if (enabled && mode !== 'direct')
+			if (enabled && active)
 				ip = publicIP();
 
-			writeStatus({ last_apply: time(), mode: mode, enabled: enabled ? 1 : 0, last_public_ip: ip });
+			writeStatus({ last_apply: time(), enabled: enabled ? 1 : 0, last_public_ip: ip });
 
 			/* arm emergency rollback only when a known-previous exists and chain is live */
 			let armed = false;
-			if (enabled && mode !== 'direct' && access(SB_PREV)) {
+			if (enabled && active && access(SB_PREV)) {
 				armRollbackTimer(60);
 				armed = true;
 			}
@@ -307,9 +421,8 @@ const methods = {
 		call: function() {
 			let u = cursor();
 			u.load(CFG);
-			const main = u.get_all(CFG, 'main') || {};
-			if ((main.mode || 'full_chain') === 'direct')
-				return { ok: false, error: 'Kill switch only applies in a proxy mode, not DIRECT.' };
+			if (!chainActive(u))
+				return { ok: false, error: 'Kill switch only applies when a proxy chain is set, not DIRECT.' };
 			u.set(CFG, 'main', 'killswitch', '1');
 			u.commit(CFG);
 			return applyKillswitch(u);
@@ -328,35 +441,109 @@ const methods = {
 		}
 	},
 
-	import_subscription: {
-		args: { input: 'input' },
+	pool_import: {
+		args: { pool: 'pool', input: 'input' },
 		call: function(req) {
-			const input = trim(req.args?.input ?? '');
-			if (isEmpty(input))
-				return { ok: false, error: 'Empty input' };
+			const poolId = trim(req.args?.pool ?? '');
+			const input  = trim(req.args?.input ?? '');
+			if (isEmpty(poolId)) return { ok: false, error: 'No pool specified' };
+			if (isEmpty(input))  return { ok: false, error: 'Empty input' };
+
+			let u = cursor();
+			u.load(CFG);
+			const pool = u.get_all(CFG, poolId) || {};
+			if (pool['.type'] !== 'pool')
+				return { ok: false, error: 'Pool not found — save your changes first: ' + poolId };
 
 			let body = input;
-			if (match(input, /^https?:\/\//)) {
-				const r = sh(`uclient-fetch -qO- --timeout=15 ${shellQuote(input)} 2>/dev/null || wget -qO- -T15 ${shellQuote(input)} 2>/dev/null`);
-				body = r.stdout ?? '';
+			const isUrl = match(input, /^https?:\/\//) != null;
+			if (isUrl) {
+				const f = fetchUrl(input);
+				if (!f.ok)
+					return { ok: false, error: 'Could not reach the subscription URL (network/TLS error): ' + f.error };
+				body = f.body;
 			}
 
 			const parsed = parseSubscription(body);
 			if (!length(parsed))
-				return { ok: false, error: 'No valid servers found in the input' };
+				return { ok: false, error: isUrl
+					? 'Fetched the URL but found no recognizable servers (Clash/JSON-only subscriptions are not supported).'
+					: 'No valid servers found in the input.' };
+
+			const res = addParsedToPool(u, poolId, parsed);
+			u.commit(CFG);
+			return { ok: true, added: length(res.ids), names: res.names };
+		}
+	},
+
+	pool_refresh: {
+		args: { pool: 'pool' },
+		call: function(req) {
+			const poolId = trim(req.args?.pool ?? '');
+			if (isEmpty(poolId)) return { ok: false, error: 'No pool specified' };
 
 			let u = cursor();
 			u.load(CFG);
-			let names = [];
-			for (let s in parsed) {
-				const sid = u.add(CFG, 'server');
-				for (let k in keys(s))
-					if (!isEmpty(s[k]))
-						u.set(CFG, sid, k, s[k]);
-				push(names, s.label || sid);
+			const pool = u.get_all(CFG, poolId) || {};
+			if (pool['.type'] !== 'pool')
+				return { ok: false, error: 'Pool not found — save your changes first: ' + poolId };
+			const url = trim(pool.sub_url ?? '');
+			if (isEmpty(url))
+				return { ok: false, error: 'Pool has no subscription URL' };
+
+			const f = fetchUrl(url);
+			if (!f.ok) {
+				const msg = 'Could not reach the subscription URL (network/TLS error): ' + f.error;
+				u.set(CFG, poolId, 'sub_last_error', msg);
+				u.commit(CFG);
+				return { ok: false, error: msg };
+			}
+			const parsed = parseSubscription(f.body);
+			if (!length(parsed)) {
+				const msg = 'Fetched the URL but found no recognizable servers (Clash/JSON-only subscriptions are not supported).';
+				u.set(CFG, poolId, 'sub_last_error', msg);
+				u.commit(CFG);
+				return { ok: false, error: msg };
+			}
+			const res = syncPoolServers(u, poolId, parsed);
+			u.set(CFG, poolId, 'sub_last_update', `${time()}`);
+			u.set(CFG, poolId, 'sub_last_error', '');
+			u.commit(CFG);
+			return { ok: true, added: length(res.ids), names: res.names };
+		}
+	},
+
+	pool_refresh_all: {
+		call: function() {
+			let u = cursor();
+			u.load(CFG);
+			const now = time();
+			let due = [];
+			u.foreach(CFG, 'pool', (p) => {
+				if (p.type !== 'subscription' || isEmpty(p.sub_url)) return;
+				const iv = strToInt(p.sub_interval) || 0;
+				if (iv <= 0) return;
+				const last = strToInt(p.sub_last_update) || 0;
+				if (now - last >= iv * 3600)
+					push(due, p['.name']);
+			});
+			let refreshed = [];
+			for (let poolId in due) {
+				const pool = u.get_all(CFG, poolId) || {};
+				const f = fetchUrl(trim(pool.sub_url ?? ''));
+				const parsed = f.ok ? parseSubscription(f.body) : [];
+				if (length(parsed)) {
+					syncPoolServers(u, poolId, parsed);
+					u.set(CFG, poolId, 'sub_last_error', '');
+					push(refreshed, poolId);
+				} else {
+					u.set(CFG, poolId, 'sub_last_error',
+						f.ok ? 'refresh: no recognizable servers' : ('refresh: ' + f.error));
+				}
+				u.set(CFG, poolId, 'sub_last_update', `${now}`);
 			}
 			u.commit(CFG);
-			return { ok: true, added: length(parsed), names: names };
+			return { ok: true, refreshed: refreshed };
 		}
 	},
 

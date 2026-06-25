@@ -27,8 +27,7 @@ return view.extend({
 			running:  function(s) { return badge(!!s.running, _('running'), _('stopped')); },
 			version:  function(s) { return s.version || '—'; },
 			enabled:  function(s) { return badge(!!s.enabled, _('yes'), _('no')); },
-			mode:     function(s) { return s.mode || '—'; },
-			server:   function(s) { return s.active_server || '—'; },
+			chain:    function(s) { return (s.chain && s.chain.length) ? s.chain.join(' → ') : _('DIRECT'); },
 			ks:       function(s) { return badge(!!s.killswitch, _('on'), _('off')); },
 			v6:       function(s) { return s.block_ipv6 ? _('blocked') : _('allowed'); },
 			apply:    function(s) { return fmtTime(s.last_apply); },
@@ -47,8 +46,7 @@ return view.extend({
 			row(_('Service'), 'sb-running', disp.running),
 			row(_('sing-box version'), 'sb-version', disp.version),
 			row(_('Chain enabled'), 'sb-enabled', disp.enabled),
-			row(_('Active mode'), 'sb-mode', disp.mode),
-			row(_('Active server'), 'sb-server', disp.server),
+			row(_('Chain'), 'sb-chain', disp.chain),
 			row(_('Kill switch'), 'sb-ks', disp.ks),
 			row(_('Block IPv6'), 'sb-v6', disp.v6),
 			row(_('Last apply'), 'sb-apply', disp.apply),
@@ -59,7 +57,7 @@ return view.extend({
 		function update(s) {
 			var map = {
 				'sb-running': disp.running, 'sb-version': disp.version, 'sb-enabled': disp.enabled,
-				'sb-mode': disp.mode, 'sb-server': disp.server, 'sb-ks': disp.ks, 'sb-v6': disp.v6,
+				'sb-chain': disp.chain, 'sb-ks': disp.ks, 'sb-v6': disp.v6,
 				'sb-apply': disp.apply, 'sb-ip': disp.ip, 'sb-prev': disp.prev
 			};
 			for (var id in map) {

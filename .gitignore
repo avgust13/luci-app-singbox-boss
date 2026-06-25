@@ -6,6 +6,7 @@
 Thumbs.db
 *~
 *.swp
+*.stackdump
 
 # Editor dirs
 .idea/
@@ -15,3 +16,8 @@ Thumbs.db
 /ipkg-*/
 /.pkgdir/
 *.tmp
+
+# Local test harness: downloaded sing-box binary + scratch diagnostics
+test/.bin/
+test/sbb-out/
+test/_*.sh

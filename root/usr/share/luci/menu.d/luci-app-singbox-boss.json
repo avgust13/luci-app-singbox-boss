@@ -17,16 +17,10 @@
 		"action": { "type": "view", "path": "singbox-boss/chain" },
 		"depends": { "acl": [ "luci-app-singbox-boss" ] }
 	},
-	"admin/services/singbox-boss/blancvpn": {
-		"title": "BlancVPN (1st hop)",
+	"admin/services/singbox-boss/pools": {
+		"title": "Pools",
 		"order": 30,
-		"action": { "type": "view", "path": "singbox-boss/blancvpn" },
-		"depends": { "acl": [ "luci-app-singbox-boss" ] }
-	},
-	"admin/services/singbox-boss/servers": {
-		"title": "VLESS / Reality servers",
-		"order": 40,
-		"action": { "type": "view", "path": "singbox-boss/servers" },
+		"action": { "type": "view", "path": "singbox-boss/pools" },
 		"depends": { "acl": [ "luci-app-singbox-boss" ] }
 	},
 	"admin/services/singbox-boss/rules": {

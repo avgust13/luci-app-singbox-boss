@@ -27,6 +27,7 @@ return baseclass.extend({
 	ksDisable:   decl('killswitch_disable'),
 	connCheck:   decl('connectivity_check'),
 	publicIP:    decl('public_ip'),
-	importSub:   decl('import_subscription', [ 'input' ]),
+	poolImport:  decl('pool_import', [ 'pool', 'input' ]),
+	poolRefresh: decl('pool_refresh', [ 'pool' ]),
 	generate:    decl('singbox_generate', [ 'type' ])
 });

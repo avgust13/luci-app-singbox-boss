@@ -12,7 +12,7 @@ return view.extend({
 		var m, s, o;
 
 		m = new form.Map('singbox-boss', _('Rules Editor'),
-			_('Per-domain routing. LAN / private addresses always go DIRECT; everything not matched here follows the default of the selected mode.'));
+			_('Per-domain routing. LAN / private addresses always go DIRECT; everything not matched here goes through the full chain (or DIRECT when the chain is empty).'));
 
 		s = m.section(form.TypedSection, 'rule', _('Domain rules'));
 		s.addremove = true;
@@ -27,8 +27,8 @@ return view.extend({
 			_('Match these domain suffixes, e.g. netflix.com, googlevideo.com'));
 
 		o = s.option(form.ListValue, 'action', _('Action'));
-		o.value('chain', _('Through chain (mode default)'));
-		o.value('blancvpn', _('Through BlancVPN only'));
+		o.value('chain', _('Through full chain (exit hop)'));
+		o.value('first_hop', _('Through first hop only'));
 		o.value('direct', _('Direct'));
 		o.value('block', _('Block'));
 		o.default = 'chain';

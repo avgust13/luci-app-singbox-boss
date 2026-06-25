@@ -1,8 +1,6 @@
 
 config singbox-boss 'main'
 	option enabled '0'
-	option mode 'full_chain'
-	option active_server ''
 	option killswitch '0'
 	option block_ipv6 '1'
 	option log_level 'info'
@@ -10,12 +8,9 @@ config singbox-boss 'main'
 	option tun_name 'singbox0'
 	option tun_address '172.18.0.1/30'
 	option dns_listen '127.0.0.1'
-
-config blancvpn 'blancvpn'
-	option enabled '0'
-	option protocol 'vless'
-	option server ''
-	option server_port '443'
+	# Ordered proxy chain: first entry = hop nearest the router, last = exit hop.
+	# Empty (no 'list chain' lines) means DIRECT (no proxy).
+	# list chain 'srv_xxxxxxxx'
 
 config dns 'dns'
 	option enabled '1'
@@ -25,3 +20,21 @@ config dns 'dns'
 	option strategy 'ipv4_only'
 	option prevent_leak '1'
 	option fakeip '0'
+
+# Pools and servers are created from the LuCI "Pools" tab. Examples:
+#
+# config pool 'pool_home'
+# 	option label 'My subscription'
+# 	option type 'subscription'
+# 	option sub_url 'https://example.com/s/xxxx'
+# 	option sub_interval '24'
+# 	option enabled '1'
+#
+# config server 'srv_xxxxxxxx'
+# 	option pool 'pool_home'
+# 	option label 'Tokyo-1'
+# 	option protocol 'vless'
+# 	option server '1.2.3.4'
+# 	option server_port '443'
+# 	option uuid '...'
+# 	option reality '1'
